@@ -1,0 +1,149 @@
+#!/bin/sh
+
+# Copyright (C) 2025 perihelion
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+set -euf
+set -o pipefail
+umask 077
+
+SYNCDIR="${SMALLSYNC_DIR:-$HOME/.local/share/smallsync}"
+LIST="$SYNCDIR/list"
+PUBKEY="${SMALLSYNC_PUB:-$HOME/.config/age/sync_key_public}"
+PRIVKEY="${SMALLSYNC_PRIV:-$HOME/.config/age/sync_key_private}"
+cmd=$1
+
+die() {
+printf '%s\n' "$1" >&2;
+exit 1;
+}
+
+for f in "$PUBKEY" "$PRIVKEY" "$SYNCDIR" "$LIST"; do
+  [ -r "$f" ] || die "missing: $f"
+done
+
+copy_src() {
+src=$1
+base=$(basename "$src")
+
+# input doesn't exist
+if [ ! -e "$src" ]; then
+# create the directory if it is one
+[ "${src%/}" != "$src" ] || [ -d "$src" ] && mkdir -p "$src" ||
+# otherwise create the parent directory and the file
+{ mkdir -p "${src%/*}"; :> "$src"; }
+fi
+
+# input exists and is a directory
+if [ -d "$src" ]; then
+# find all files in it and store their path
+find "$src" -type f | while IFS= read -r f; do
+# remove the directory path itself from the file path
+relpath=${f#$src/}
+# append the directory name (not path) and the
+# relative path to the syncdir path
+out="$SYNCDIR/$base/$relpath.age"
+# make the parent directory
+mkdir -p "$(dirname "$out")"
+# create the encrpyted file at the newly derived location
+age -e -r "$(cat "$PUBKEY")" -o "$out" "$f" || die "encrypt $f"
+done
+else
+# input exists and is a file
+# simply encrypt the file at the new location
+out="$SYNCDIR/$base.age"
+age -e -r "$(cat "$PUBKEY")" -o "$out" "$src" || die "encrypt $src"
+fi
+}
+
+restore_dest() {
+dest=$1
+base=$(basename "$dest")
+src="$SYNCDIR/$base"
+
+[ -e "$src" ] || die "no such file: $src"
+
+# input is a directory of encrypted files
+if [ -d "$src" ]; then
+# find all .age files inside it
+find "$src" -name '*.age' | while IFS= read -r encfile; do
+# first remove the base directory path
+relpath=${encfile#$src/}
+# then strip the .age extension
+relpath=${relpath%.age}
+# append that relative path to the destination path
+out="$dest/$relpath"
+# create the parent directory for the decrypted file
+mkdir -p "$(dirname "$out")"
+# decrypt into final location
+age -d -i "$PRIVKEY" -o "$out" "$encfile" || die "decrypt $encfile"
+done
+else
+# input is a single encrypted file, decrypt it directly
+in="$SYNCDIR/$base.age"
+age -d -i "$PRIVKEY" -o "$dest" "$in" || die "decrypt $in"
+fi
+}
+
+# push
+if [ "$cmd" = push ]; then
+printf 'smallsync: push\n'
+
+# read each non-empty line from the list file
+while IFS= read -r line; do
+[ "$line" ] || continue
+# expand shell variables if any (eg $HOME)
+src=$(eval echo "$line") || die 'bad list line'
+# encrypt and sync the file or directory
+copy_src "$src"
+done < "$LIST"
+
+# encrypt the list file itself for sync/restore later
+age -e -r "$(cat "$PUBKEY")" -o "$SYNCDIR/list.age" "$LIST" || die "encrypt list"
+
+# commit and push all changes to remote git repo
+cd "$SYNCDIR"
+git add .
+git commit -m "update $(date +%F_%H%M%S)" || echo "(no changes)"
+git push
+
+echo 'done'
+exit 0
+fi
+
+# pull
+if [ "$cmd" = pull ]; then
+printf 'smallsync: pull\n'
+
+# update local copy of encrypted files from remote
+cd "$SYNCDIR"
+git pull
+
+# decrypt the synced list to a temporary file
+tmp_list=$(mktemp)
+age -d -i "$PRIVKEY" -o "$tmp_list" "$SYNCDIR/list.age" || die "decrypt list"
+
+# read each non-empty line and restore the corresponding file/dir
+while IFS= read -r line; do
+[ "$line" ] || continue
+dest=$(eval echo "$line") || die 'bad list line'
+restore_dest "$dest"
+done < "$tmp_list"
+
+# clean up the temporary file
+rm -f "$tmp_list"
+echo 'done'
+exit 0
+fi
+
+die 'usage: smallsync push|pull'

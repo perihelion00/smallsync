@@ -1,0 +1,39 @@
+smallsync
+---------
+encryption and sync shell wrapper built around age and git:
+- reads a list of paths
+- encrypts the files, or the directories recursively
+- commits them to a git repo, and can later restore them
+
+each file is encrypted using age with a public key
+restoration requires the corresponding private key
+see the configuration section for more details
+
+the source code is verbosely commented as well
+
+usage
+-----
+smallsync push|pull
+
+requirements
+------------
+- age
+- git
+- POSIX shell
+
+configuration
+-------------
+set the following environment variables:
+
+SYNCDIR   = path to encrypted git repo
+LIST      = plaintext list of paths to sync (1 per line)
+PUBKEY    = file containing age public key
+PRIVKEY   = file containing age private key
+
+each line in LIST can contain shell variables, e.g.:
+  $HOME/documents/notes
+  ~/secrets/passwords.txt
+
+----------------------------------------------------------------
+thank you to Sören Tempel, Klemens Nanni, and Daniel James Perry
+for writing spm and showcasing how excellent scripts are written
